@@ -2,6 +2,7 @@
 public class RollupSObjectUpdaterTests {
   private static Boolean dispatcherMockWasCalled = false;
   private static List<SObject> mockUpdatedRecords;
+  private static Boolean bypassValidationRulesDuringUpdate;
 
   @IsTest
   static void shouldAllowDatetimeToBeSavedAsDate() {
@@ -101,13 +102,12 @@ public class RollupSObjectUpdaterTests {
   static void onlyUpdatesRecordsWithRollupChanges() {
     Account acc = new Account(Name = 'Should Not Be Updated');
     insert as system acc;
-    acc = [SELECT Id, LastModifiedDate FROM Account WITH SYSTEM_MODE];
-    waitSeconds(1);
+    List<Account> accounts = [SELECT Id FROM Account WHERE Id = :acc.Id WITH SYSTEM_MODE];
+    Integer dmlStatementsBefore = Limits.getDmlStatements();
 
-    new RollupSObjectUpdater().doUpdate([SELECT Id FROM Account WHERE Id = :acc.Id WITH SYSTEM_MODE]);
+    new RollupSObjectUpdater().doUpdate(accounts);
 
-    Account updatedAccount = [SELECT Id, LastModifiedDate FROM Account WITH SYSTEM_MODE];
-    System.assertEquals(acc, updatedAccount, 'Last modified date should not have updated if only Id was passed');
+    System.assertEquals(dmlStatementsBefore, Limits.getDmlStatements(), 'No update should have been made if only Id was passed');
   }
 
   @IsTest
@@ -126,10 +126,9 @@ public class RollupSObjectUpdaterTests {
   @IsTest
   static void updatesSettingsWhenPreAndPostUpdaterIsUsed() {
     upsert as system new RollupSettings__c();
-    RollupSettings__c initial = RollupSettings__c.getInstance();
 
-    waitSeconds(1);
     RollupSObjectUpdater.UPDATER_NAME = MockUpdater.class.getName();
+    RollupPlugin.pluginMocks = new List<RollupPlugin__mdt>{ new RollupPlugin__mdt(DeveloperName = RollupSObjectUpdater.UPDATER_NAME) };
     RollupPlugin.parameterMock = new RollupPluginParameter__mdt(
       Value__c = RollupSObjectUpdater.class.getName() + '.' + 'PreAndPostUpdater',
       RollupPlugin__c = RollupPlugin__mdt.getInstance(RollupSObjectUpdater.PRE_AND_POST_UPDATER_NAME).Id
@@ -138,7 +137,8 @@ public class RollupSObjectUpdaterTests {
     updater.forceSyncUpdate();
     updater.doUpdate(new List<SObject>{ new Account() });
 
-    System.assertNotEquals(initial, RollupSettings__c.getInstance());
+    System.assertEquals(true, bypassValidationRulesDuringUpdate, 'Validation rules should be bypassed while the update runs');
+    System.assertEquals(false, RollupSettings__c.getInstance().BypassValidationRules__c, 'Validation rules should no longer be bypassed after the update');
   }
 
   @IsTest
@@ -179,19 +179,7 @@ public class RollupSObjectUpdaterTests {
   public class MockUpdater implements RollupSObjectUpdater.IUpdater {
     public void performUpdate(List<SObject> recordsToUpdate, Database.DMLOptions options) {
       mockUpdatedRecords = recordsToUpdate;
-    }
-  }
-
-  @SuppressWarnings('PMD.EmptyStatementBlock,PMD.EmptyWhileStmt')
-  private static void waitSeconds(Integer secondAmount) {
-    Datetime nowish = System.now();
-    while (System.now() < nowish.addSeconds(secondAmount)) {
-      // let's waste some time together!
-      // we could later compare the hashCode() of
-      // the SObjects to ensure no update was made, but
-      // I've legitimately seen instances where the update
-      // happened so quick that a change in seconds wasn't registered
-      // and the hashCode for SObjects is made up of all the selected fields
+      bypassValidationRulesDuringUpdate = RollupSettings__c.getInstance().BypassValidationRules__c;
     }
   }
 
